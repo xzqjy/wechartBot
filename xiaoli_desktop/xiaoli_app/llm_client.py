@@ -10,6 +10,7 @@ chat / vision / watch / memory 四条链路共用同一调用入口：429/5xx/�
 import json
 import logging
 import time
+import uuid
 
 import requests
 
@@ -190,6 +191,9 @@ class LlmClient:
 
     def __init__(self, usage_store=None):
         self.usage_store = usage_store
+        # OpenCode Go 网关要求每个请求带稳定的会话标识（缺 x-opencode-session 会 400）。
+        # 一个 LlmClient 实例对应一个机器人进程，进程内保持同一个会话即可。
+        self._opencode_session = "ses_" + uuid.uuid4().hex
 
     def post(self, url, headers, payload, timeout, label="api", meta=None,
              retry=2, wall_budget=API_WALL_BUDGET_DEFAULT):
@@ -205,6 +209,13 @@ class LlmClient:
           每次超时 60s × api_retry 3 次 = 用户干等 3 分钟才收到报错
         meta：dict（kind/model/messages），透传给用量统计埋点。
         """
+        # OpenCode Go 网关（opencode.ai/inference/go）：要求稳定的会话头。
+        # 不注入的话请求会在网关层 400 MissingSessionID；这里只对 opencode.ai
+        # 生效，不影响其他 OpenAI 兼容服务商。
+        if "opencode.ai" in str(url):
+            headers = dict(headers or {})
+            headers.setdefault("User-Agent", "xiaoli-wechat-bot/3.5.4")
+            headers.setdefault("x-opencode-session", self._opencode_session)
         wall_budget = float(wall_budget)
         deadline = time.monotonic() + wall_budget
         attempts = int(retry) + 1

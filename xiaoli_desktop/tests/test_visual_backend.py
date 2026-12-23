@@ -1593,6 +1593,12 @@ class TestIterUnreadSessions(unittest.TestCase):
         """标题带括号人数 = 群聊（视觉权威信号，替代名称启发式）。"""
         from wx_backend.visual_backend import parse_title
         self.assertEqual(parse_title('闲聊"集团(5)'), ("闲聊\"集团", True, 5))
+        # 群标题 OCR 尾字噪声（真机：标题栏群图标被读成 D）仍应识别为群聊，
+        # 否则会落到私聊分支、绕过“仅 @ 小漓 才回复”的群聊过滤。
+        self.assertEqual(parse_title("西安易行慧通IBE系统沟通 (47)D"),
+                         ("西安易行慧通IBE系统沟通", True, 47))
+        self.assertEqual(parse_title("西安易行慧通IBE系统沟通(47)D"),
+                         ("西安易行慧通IBE系统沟通", True, 47))
         self.assertEqual(parse_title("联系人丁"), ("联系人丁", False, None))
         self.assertEqual(parse_title(""), ("", False, None))
         self.assertEqual(parse_title(None), ("", False, None))

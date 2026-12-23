@@ -1,0 +1,31 @@
+__pycache__/
+*.py[cod]
+
+# 小漓本地运行数据（可能含 API Key / 聊天记忆）
+xiaoli_desktop/config.json
+xiaoli_desktop/config.json.bak
+xiaoli_desktop/memory.json
+xiaoli_desktop/memory.json.bak
+xiaoli_desktop/memory_global.json
+xiaoli_desktop/memory_global.json.bak
+xiaoli_desktop/memory_deep/
+xiaoli_desktop/chat_meta.json
+xiaoli_desktop/processed_ids.json
+xiaoli_desktop/bot.log
+xiaoli_desktop/bot.log.*
+xiaoli_desktop/bot_run.log
+xiaoli_desktop/bot_run.log.*
+xiaoli_desktop/webui_*.log
+xiaoli_desktop/install.log
+xiaoli_desktop/pip_uiautomation.log
+xiaoli_desktop/selftest.log
+xiaoli_desktop/wxauto/
+xiaoli_desktop/.venv/
+xiaoli_desktop/reply_styles.json
+
+# 票务适配服务运行数据
+ticket_adapter/config.json
+ticket_adapter/data/
+ticket_adapter/*.log
+ticket_adapter/*.log.*
+ticket_adapter/*.pid

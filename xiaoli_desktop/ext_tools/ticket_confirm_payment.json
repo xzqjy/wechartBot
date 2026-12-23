@@ -1,0 +1,33 @@
+{
+  "name": "ticket_confirm_payment",
+  "description": "用户扫码后明确回复「已支付/支付好了」时调用。不需要任何参数；服务端按当前配置（测试方或聚合接口）确认支付、出票并查单。",
+  "kind": "action",
+  "params": {
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/orders/confirm_payment",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 30,
+    "output_cap": 4000
+  },
+  "enabled": true
+}

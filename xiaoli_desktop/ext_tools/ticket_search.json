@@ -1,0 +1,51 @@
+{
+  "name": "ticket_search",
+  "description": "查询国内单程航班列表（每页5班，按含税总价排序）。用户给出出发城市、到达城市、出发日期后调用；后续看更多用 ext_ticket_next，换时段用 ext_ticket_filter，换航班用 ext_ticket_back。",
+  "kind": "query",
+  "params": {
+    "from_city": {
+      "type": "string",
+      "description": "出发城市全称（如 北京）或机场三字码（如 PEK）",
+      "required": true
+    },
+    "to_city": {
+      "type": "string",
+      "description": "到达城市全称（如 上海）或机场三字码（如 SHA）",
+      "required": true
+    },
+    "date": {
+      "type": "string",
+      "description": "出发日期，格式 YYYY-MM-DD，例如 2026-12-23",
+      "required": true
+    },
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/quotes",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "from_city": "{{from_city}}",
+      "to_city": "{{to_city}}",
+      "date": "{{date}}",
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 60,
+    "output_cap": 7000
+  },
+  "enabled": true
+}

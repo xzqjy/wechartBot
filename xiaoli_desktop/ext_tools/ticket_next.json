@@ -1,0 +1,33 @@
+{
+  "name": "ticket_next",
+  "description": "用户说「看更多/下一页」时调用。不需要任何参数；服务端自动沿用当前时段并翻到下一页。不要重新查票。",
+  "kind": "query",
+  "params": {
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/quotes/next",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 60,
+    "output_cap": 7000
+  },
+  "enabled": true
+}

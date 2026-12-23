@@ -1,0 +1,51 @@
+{
+  "name": "ticket_prepare_booking",
+  "description": "用户提供乘机人姓名、身份证号、手机号后调用：使用服务端记住的已选舱位创建待确认订单。不需要传舱位号或任何内部编号。",
+  "kind": "query",
+  "params": {
+    "passenger_name": {
+      "type": "string",
+      "description": "乘机人姓名",
+      "required": true
+    },
+    "id_number": {
+      "type": "string",
+      "description": "乘机人身份证号",
+      "required": true
+    },
+    "phone": {
+      "type": "string",
+      "description": "乘机人手机号",
+      "required": true
+    },
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/orders/prepare",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "passenger_name": "{{passenger_name}}",
+      "id_number": "{{id_number}}",
+      "phone": "{{phone}}",
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 30,
+    "output_cap": 4000
+  },
+  "enabled": true
+}

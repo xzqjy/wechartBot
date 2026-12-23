@@ -18,6 +18,9 @@ onnxruntime==1.30.0
 PyAutoGUI==0.9.54
 pywin32==312            # config_store DPAPI 加密（win32crypt）
 
+# --- 支付二维码（机票适配服务的模拟支付码；纯 Python 生成 PNG）---
+qrcode==8.3.1
+
 # --- 语音发送（TTS 客户端 + VB-CABLE 虚拟声卡路由，懒加载；缺失时语音停用、回退文本）---
 sounddevice==0.5.6      # 持久渲染流（桥保温）+ 环回质检实采
 soundfile==0.14.0       # wav 读写与重采样

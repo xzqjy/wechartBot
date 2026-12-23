@@ -531,6 +531,9 @@ CARD_TEMPLATE = {
     "top_p": 0.9,
     "max_history": 1000,
     "reply_style_id": "default",
+    # True = 该卡的回复不按换行拆分，整段文本作为一条微信消息发送
+    # （订票助手需要多行结构化列表；默认 False 保持原项目的分段发送行为）
+    "reply_single_message": False,
 }
 
 
@@ -712,6 +715,7 @@ def project_config(cfg, card, cards_dir=None):
     out["chat_temperature"] = card.get("temperature", out.get("chat_temperature", 0.7))
     out["chat_top_p"] = card.get("top_p", out.get("chat_top_p", 0.9))
     out["max_history"] = card.get("max_history", out.get("max_history", 1000))
+    out["reply_single_message"] = bool(card.get("reply_single_message", False))
     # 回复风格纪律：卡 → 风格库解析成正文（none → 空串 = 不注入；未知 id 回落
     # 默认）。cards_dir 缺席（旧调用/单测）时按内置默认解析，调用方若已显式
     # 解析好正文可自行覆盖。
@@ -789,6 +793,7 @@ def _project_chat_bindings(cfg, cards_dir):
             "top_p": card.get("top_p"),
             "max_history": card.get("max_history"),
             "reply_style_rules": reply_style_store.resolve_card(cards_dir, card),
+            "reply_single_message": bool(card.get("reply_single_message", False)),
         }
         # 兼容旧口径（键曾归一化）：同一份参数在归一化键下也能查到，
         # 让升级前保存的绑定继续生效，不必要求用户重设。

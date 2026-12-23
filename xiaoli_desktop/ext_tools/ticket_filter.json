@@ -1,0 +1,39 @@
+{
+  "name": "ticket_filter",
+  "description": "用户说「看上午/下午/晚上/全天」时调用：按出发时段重新筛选当前查票结果，回到第1页。",
+  "kind": "query",
+  "params": {
+    "time_slot": {
+      "type": "string",
+      "description": "时段：上午/下午/晚上/凌晨/全天",
+      "required": true
+    },
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/quotes/filter",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "time_slot": "{{time_slot}}",
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 60,
+    "output_cap": 7000
+  },
+  "enabled": true
+}

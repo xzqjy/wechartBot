@@ -1548,6 +1548,52 @@ class VisualBackend:
                 continue
             by_block.setdefault(hit, []).append(it)
 
+        # 小面板/单字消息兜底：整区 OCR 对单个数字/单字可能漏检（真机用户发
+        # 「1」选舱位，面板已检出但 OCR 无行）。有面板说明是文字类消息，可对
+        # 面板紧裁再 OCR；无面板的空块才保留给小表情分支。否则会被误判成
+        # 小表情：裁剪坐标按表情设计、切不到靠左的小气泡，模型只看到黑图。
+        for bi, blk in enumerate(blocks):
+            if by_block.get(bi):
+                continue
+            if blk.get("kind") not in ("text", "quote"):
+                continue
+            panel = blk.get("panel")
+            if panel is None:
+                continue
+            try:
+                t, b, l, r = (int(panel[0]), int(panel[1]),
+                              int(panel[2]), int(panel[3]))
+                l = max(0, l)
+                t = max(0, t)
+                r = min(region_w, r)
+                b = min(region_h, b)
+                if r - l < 4 or b - t < 4:
+                    continue
+                crop = region_1x.crop((l, t, r, b))
+                sub_items = ocr_image(crop)
+                scale = 1.0
+                if not sub_items:
+                    up = crop.resize((crop.width * 2, crop.height * 2),
+                                     Image.LANCZOS)
+                    sub_items = ocr_image(up)
+                    scale = 2.0
+                fallback = []
+                for sub in sub_items:
+                    text = str(sub.get("text") or "").strip()
+                    if not text or _is_noise(text):
+                        continue
+                    fallback.append({
+                        "text": text,
+                        "x": int(l + sub["x"] / scale),
+                        "y": int(t + sub["y"] / scale),
+                        "w": int(sub["w"] / scale),
+                        "h": int(sub["h"] / scale),
+                    })
+                if fallback:
+                    by_block[bi] = fallback
+            except Exception as e:
+                logger.debug(f"[小面板OCR] 失败: {e}")
+
         msgs: list[WeChatMessage] = []
         seq = 0
         for bi, blk in enumerate(blocks):

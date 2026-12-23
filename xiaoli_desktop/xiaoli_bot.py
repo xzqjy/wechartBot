@@ -17,7 +17,7 @@ import pyautogui
 from wechat_bot import (WeChatBot, Controller, logger,
                         is_group_chat, _extract_file_name_token,
                         VISION_MODEL_DEFAULT, strip_reply_prefix,
-                        resolve_under_root)
+                        resolve_under_root, _memory_key)
 from wx_backend.models import MessageType
 from xiaoli_app.reminders_store import (RemindersStore, GRACE_SECONDS,
                                         WATCH_INTERVAL_MIN, WATCH_DEFAULT_TTL)
@@ -640,6 +640,96 @@ class AgentBot(WeChatBot):
         pyautogui.press("enter")
         logger.info(f"[表情包] 已粘贴发送: {os.path.basename(fpath)}")
         return True
+
+    def _send_ticket_media_file(self, chat_id, rel_file):
+        """发送适配服务生成的支付二维码图片（tasks_dir 内相对路径）。
+
+        只允许 tasks_dir 下的路径；当前会话已由消息处理链路选中，发送前再做
+        一次会话确认。返回是否已实际粘贴发出，失败由上层把 payment_qr_sent
+        写回给模型，让它如实告知用户。
+        """
+        if not rel_file:
+            return False
+        path = resolve_under_root(self.tasks_dir, str(rel_file))
+        if path is None or not os.path.isfile(path):
+            logger.warning(f"[支付码] 找不到二维码文件: {rel_file!r}")
+            return False
+        try:
+            # 支付码是在当前消息处理链路里同步发送的，窗口本来就停在当前
+            # 会话。优先用当前标题/缓存标题确认，避免走会话列表定位——真机
+            # 会话列表滚动后 _ensure_chat_active 找不到坐标，会误报“未确认
+            # 当前会话”，导致二维码一直发不出去。
+            active = False
+            try:
+                title = self.wx.read_title(foreground=False)
+            except Exception:
+                title = None
+            if title:
+                resolved_title = self._resolve_chat_name_variant(
+                    title, getattr(self.wx, "_current_is_group", None))
+                active = self._chat_name_matches(
+                    resolved_title or title, chat_id)
+            if not active:
+                for attr in ("_current_title", "_current_chat"):
+                    cur = getattr(self.wx, attr, "") or ""
+                    if not cur:
+                        continue
+                    resolved_cur = self._resolve_chat_name_variant(
+                        cur, getattr(self.wx, "_current_is_group", None))
+                    if self._chat_name_matches(resolved_cur or cur, chat_id):
+                        active = True
+                        break
+            if not active:
+                if not self._ensure_chat_active(chat_id):
+                    logger.warning(
+                        f"[支付码] 未能确认当前会话 {chat_id!r}，放弃发送")
+                    return False
+            if self._send_sticker_file(path):
+                logger.info(f"[支付码] 已发送给 {chat_id!r}: {os.path.basename(path)}")
+                return True
+            logger.warning(f"[支付码] 粘贴发送失败: {os.path.basename(path)}")
+            return False
+        except Exception as e:
+            logger.warning(f"[支付码] 发送异常: {e}")
+            return False
+
+    def _send_ticket_scan_caption(self, chat_id):
+        """二维码自动发出后补一句扫码提示；失败只记录，不阻断等待。"""
+        try:
+            self._send_text(
+                "请用微信扫一扫上面的二维码，在打开的页面点击「确认支付」；"
+                "确认后我会自动继续出票并查单。", chat_id)
+            return True
+        except Exception as e:
+            logger.warning(f"[支付码] 发送扫码提示失败: {e}")
+            return False
+
+    def _await_ticket_payment(self, chat_id):
+        """长轮询等用户在模拟支付页点确认；成功返回出票结果，超时返回 None。
+
+        这段等待发生在当前消息处理链路里；二维码和扫码提示已经先发出去，
+        手机在模拟支付页确认后，适配服务会自动出票并查单。
+        """
+        try:
+            token = self._ext_secret("ticket_adapter_token") or ""
+            if not token:
+                logger.warning("[支付码] 缺少适配服务 token，跳过等待")
+                return None
+            resp = req.post(
+                "http://127.0.0.1:8790/v1/orders/await_payment",
+                headers={"Authorization": "Bearer " + token,
+                         "Content-Type": "application/json"},
+                json={"chat_ref": str(chat_id), "chat_is_group": False},
+                timeout=180)
+            data = resp.json()
+            if resp.status_code != 200 or not data.get("ok"):
+                logger.warning(f"[支付码] 等待支付失败: {resp.status_code} "
+                               f"{str(data)[:200]}")
+                return None
+            return data
+        except Exception as e:
+            logger.warning(f"[支付码] 等待支付异常: {e}")
+            return None
 
     def _poll_outbox(self):
         """封装 poll_outbox：从 task.json 取 chat_name 回传"""
@@ -2076,6 +2166,14 @@ class AgentBot(WeChatBot):
         # 会话的消息当目标处理。
         canonical = (getattr(self.wx, "_current_title", "") or "").strip()
         if canonical:
+            try:
+                resolved = self._resolve_chat_name_variant(
+                    canonical, getattr(self.wx, "_current_is_group", None))
+                if resolved and resolved != canonical:
+                    logger.info(f"[身份] 标题 OCR 变体: {canonical!r} -> {resolved!r}")
+                    canonical = resolved
+            except Exception as e:
+                logger.debug(f"[身份] 会话名变体解析失败: {e}")
             if chat_name and canonical != chat_name:
                 logger.info(f"[身份] 会话名以标题为准: {chat_name!r} -> {canonical!r}")
             chat_name = canonical
@@ -2252,9 +2350,19 @@ class AgentBot(WeChatBot):
                 # 任何东西清红圈 → 红圈滞留、8s 退避循环重处理（真机事故）。
                 # 按块裁剪当前帧走表情识别，正常角色化回复；识别失败也要回一句
                 # 清圈（与纯图路径的失败语义一致）。
-                blocks = [b for b in (win.get("other_blocks") or [])]
+                #
+                # 有面板的块是文字气泡，不是小表情（真机：用户发“1”，OCR 漏检
+                # 被误当小表情，表情裁剪按固定 x 范围切不到靠左的小气泡，模型
+                # 只看到黑图）。只把无面板的空块交给表情路线；有面板却完全
+                # 读不出的文字块走“没看清，请重发”，不再发黑图/乱猜。
+                all_blocks = [b for b in (win.get("other_blocks") or [])]
+                blocks = [b for b in all_blocks if b.get("panel") is None]
+                if not blocks and all_blocks:
+                    logger.warning(
+                        f"[小表情] {chat_name} 有面板但 OCR 无文字的块 "
+                        f"{len(all_blocks)} 个，不按表情裁剪")
                 logger.info(f"💜 判断为小表情消息：{chat_name}（{len(blocks)} 个空块）")
-                if self._process_emoji_blocks(chat_name, blocks):
+                if blocks and self._process_emoji_blocks(chat_name, blocks):
                     return True
                 self._send_text("这条小鱼没看清楚呀，再发一次好不好", chat_name)
                 return True
@@ -2344,6 +2452,68 @@ class AgentBot(WeChatBot):
             os.replace(tmp, self._chat_meta_path)
         except OSError as e:
             logger.debug(f"[群聊] 会话元数据保存失败: {e}")
+
+    @staticmethod
+    def _close_chat_name_variant(a, b):
+        """两个会话名是否只差一个 OCR 字符（缺失/多出/替换）。"""
+        if not a or not b or a == b:
+            return bool(a and a == b)
+        if abs(len(a) - len(b)) > 1:
+            return False
+        if len(a) == len(b):
+            return sum(1 for x, y in zip(a, b) if x != y) == 1
+        short, long_ = (a, b) if len(a) < len(b) else (b, a)
+        i = j = skipped = 0
+        while i < len(short) and j < len(long_):
+            if short[i] == long_[j]:
+                i += 1
+                j += 1
+            else:
+                skipped += 1
+                j += 1
+                if skipped > 1:
+                    return False
+        return True
+
+    def _resolve_chat_name_variant(self, name, is_group=None):
+        """把标题 OCR 少/多一个字的变体归到已知会话。
+
+        真机：聊天标题「ニコチン」偶尔被 OCR 成「コチン」，导致记忆和
+        ext_tools 的 chat_ref 变成另一个会话——服务端查票状态、待确认订单
+        按 chat_ref 绑定，于是“看更多/选序号”突然查不到航班列表。
+        只在能唯一定位到已知会话时纠正；同名/相近会话不猜。
+        """
+        raw = str(name or "").strip()
+        if not raw:
+            return raw
+        known = {}
+        for chat, flag in (getattr(self, "_chat_is_group", {}) or {}).items():
+            known[str(chat)] = bool(flag)
+        try:
+            db = getattr(getattr(self, "_mem", None), "memory_db", None) or {}
+            for chat in db.keys():
+                known.setdefault(str(chat), is_group_chat(str(chat)))
+        except Exception:
+            pass
+        if raw in known:
+            return raw
+        nk = _memory_key(raw)
+        if len(nk) < 3:
+            return raw
+        matches = []
+        for chat, flag in known.items():
+            if is_group is not None and bool(flag) != bool(is_group):
+                continue
+            ck = _memory_key(chat)
+            if not ck or ck == nk:
+                continue
+            if len(ck) < 3:
+                continue
+            if self._close_chat_name_variant(nk, ck):
+                matches.append(chat)
+        if len(matches) == 1:
+            return matches[0]
+        return raw
 
     def _set_chat_group(self, chat, is_group):
         """写入权威群聊标记；值变化才落盘（避免每条消息都写文件）。"""

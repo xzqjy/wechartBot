@@ -431,6 +431,8 @@ class WeChatBot(MediaCaptureMixin):
         # 回复风格纪律（按角色卡绑定风格库解析后的正文；空串 = 不注入）
         _rs = cfg.get("reply_style_rules")
         self.reply_style_rules = REPLY_STYLE_RULES if _rs is None else str(_rs)
+        # 该卡的回复整段发送（不按换行拆分），用于订票助手等结构化长消息
+        self.reply_single_message = bool(cfg.get("reply_single_message", False))
         self.max_history = cfg.get("max_history", AI_DEFAULTS["max_history"])
         # 上下文预算（chat/vision 两条链路共用的 fit_messages_in_budget 裁剪依据）
         self.max_context_tokens = max(
@@ -1584,9 +1586,12 @@ class WeChatBot(MediaCaptureMixin):
             logger.warning(f"[扩展工具] 密钥 {name} 解密失败: {e}")
             return ""
 
-    def _exec_ext_tool(self, tool_name, tc):
+    def _exec_ext_tool(self, tool_name, tc, chat_id=None):
         """ext_* 工具执行：找 spec → 校验模型传参 → 执行器（http/script）。
-        工具不存在/被禁用/参数缺失都回错误文本（模型如实转告），绝不抛。"""
+        工具不存在/被禁用/参数缺失都回错误文本（模型如实转告），绝不抛。
+
+        chat_id 非空时，若 manifest 声明了 chat_ref / chat_is_group，由系统
+        强制注入当前会话身份（覆盖模型传值）——模型不能伪造订单归属。"""
         from xiaoli_app import ext_tools as ext_mod
         spec = next((s for s in self._ext_tools()
                      if s.tool_name == tool_name
@@ -1602,9 +1607,16 @@ class WeChatBot(MediaCaptureMixin):
             spec, raw if isinstance(raw, dict) else {})
         if err:
             return f"参数有误：{err}"
+        params = dict(params or {})
+        if chat_id:
+            if "chat_ref" in spec.params:
+                params["chat_ref"] = str(chat_id)
+            if "chat_is_group" in spec.params:
+                params["chat_is_group"] = bool(
+                    getattr(self, "_current_is_group", False))
         secrets = {k: self._ext_secret(k)
                    for k in (getattr(self, "ext_secrets", {}) or {})}
-        return ext_mod.execute(spec, params or {}, secrets,
+        return ext_mod.execute(spec, params, secrets,
                                proxy=str(getattr(self, "web_proxy", "") or ""))
 
     def _vision_tools(self, chat_id, tool_only=False, force_no_reply=False):
@@ -2357,6 +2369,13 @@ class WeChatBot(MediaCaptureMixin):
         reply_expected = not tool_only
         repaired = False
         _ds_fallback_done = False
+        # 同一用户消息触发的工具循环内记录已执行的 ext_* 工具。订票确认工具
+        # 不允许和准备订单工具出现在同一轮：准备后必须先把摘要发给用户，等
+        # 下一条用户消息明确确认后才能确认下单（提示词约束之外的服务端防线）。
+        _ext_tools_this_turn = set()
+        # 订票确认若返回 price_changed，标记本轮已出现价格变化；同轮禁止
+        # 模型继续用新 token 自动确认（必须先让用户看到新价格并回复确认）。
+        _ticket_price_changed_this_turn = False
 
         try:
             for _round in range(VISION_TOOL_ROUNDS):
@@ -2644,7 +2663,105 @@ class WeChatBot(MediaCaptureMixin):
                         # 扩展工具（ext_tools/ manifest）：参数校验 → 执行器
                         # （http/script）→ 结果回填继续循环。执行器内部把一切
                         # 异常折叠成错误文本，这里不再 try 包一层。
-                        tool_text = self._exec_ext_tool(name, tc)
+                        if (name == "ext_ticket_confirm_booking"
+                                and "ext_ticket_prepare_booking"
+                                in _ext_tools_this_turn):
+                            tool_text = (
+                                "执行失败：准备订单后必须先让用户看到订单摘要并"
+                                "明确确认，不能在同一轮直接确认下单。请先把订单"
+                                "摘要发给用户，等待用户明确回复确认后再调用。")
+                        elif (name == "ext_ticket_confirm_booking"
+                                and _ticket_price_changed_this_turn):
+                            tool_text = (
+                                "执行失败：价格刚刚发生变化，必须先让用户确认新"
+                                "价格，不能在同一轮自动继续确认。请把原价和新价"
+                                "告诉用户，等待用户明确回复后再用新凭证确认。")
+                        elif (name == "ext_ticket_confirm_payment"
+                                and "ext_ticket_confirm_booking"
+                                in _ext_tools_this_turn):
+                            tool_text = (
+                                "执行失败：支付二维码刚发出，必须先让用户扫码"
+                                "并明确回复『已支付』，不能在同一轮自动确认支付。"
+                                "请先发送扫码提示，等用户下一条消息确认。")
+                        else:
+                            tool_text = self._exec_ext_tool(
+                                name, tc, chat_id=chat_id)
+                            _ext_tools_this_turn.add(name)
+                            if name == "ext_ticket_confirm_booking":
+                                try:
+                                    _ticket_res = json.loads(tool_text)
+                                except Exception:
+                                    _ticket_res = None
+                                if (isinstance(_ticket_res, dict)
+                                        and _ticket_res.get("price_changed")):
+                                    _ticket_price_changed_this_turn = True
+                                # 创单成功后自动把模拟支付二维码发给用户：
+                                # 不依赖模型记路径/调 send_file；模型只负责文字提示。
+                                if isinstance(_ticket_res, dict):
+                                    _payment = _ticket_res.get("payment")
+                                    if (isinstance(_payment, dict)
+                                            and _payment.get("qr_file")):
+                                        _sender = getattr(
+                                            self, "_send_ticket_media_file", None)
+                                        _sent = False
+                                        if _sender is not None:
+                                            try:
+                                                _sent = bool(_sender(
+                                                    chat_id,
+                                                    _payment.get("qr_file")))
+                                            except Exception as _e:
+                                                logger.warning(
+                                                    f"[支付码] 自动发送异常: {_e}")
+                                        _payment["qr_sent"] = _sent
+                                        _ticket_res["payment_qr_sent"] = _sent
+                                        if _sent:
+                                            _caption = getattr(
+                                                self,
+                                                "_send_ticket_scan_caption",
+                                                None)
+                                            _caption_sent = False
+                                            if _caption is not None:
+                                                try:
+                                                    _caption_sent = bool(
+                                                        _caption(chat_id))
+                                                except Exception as _e:
+                                                    logger.warning(
+                                                        f"[支付码] 扫码提示异常: {_e}")
+                                            _ticket_res[
+                                                "payment_caption_sent"] = _caption_sent
+                                            # 已发码后自动等待手机页确认；确认后
+                                            # 适配服务直接出票/查单，把结果回填给模型，
+                                            # 用户无需再发“已支付”（超时则模型再兜底）。
+                                            if (str(_ticket_res.get("status") or "")
+                                                    == "awaiting_payment"):
+                                                _waiter = getattr(
+                                                    self,
+                                                    "_await_ticket_payment",
+                                                    None)
+                                                if _waiter is not None:
+                                                    try:
+                                                        _await_res = _waiter(
+                                                            chat_id)
+                                                    except Exception as _e:
+                                                        _await_res = None
+                                                        logger.warning(
+                                                            f"[支付码] 等待异常: {_e}")
+                                                    if isinstance(_await_res, dict) \
+                                                            and _await_res.get("ok"):
+                                                        _await_res[
+                                                            "payment_qr_sent"] = True
+                                                        _await_res[
+                                                            "payment_caption_sent"] = _caption_sent
+                                                        _ticket_res = _await_res
+                                                        logger.info(
+                                                            f"[支付码] {chat_id!r} "
+                                                            f"await paid={_await_res.get('paid')} "
+                                                            f"status={_await_res.get('status')}")
+                                        tool_text = json.dumps(
+                                            _ticket_res, ensure_ascii=False)
+                                        logger.info(
+                                            f"[支付码] {chat_id!r} "
+                                            f"qr_sent={_sent}")
                         logger.info(f"[扩展工具] {name} -> {str(tool_text)[:80]}")
                     else:  # web_fetch（任务/提醒已在 other 分支返回）
                         url = _tool_arg(tc, "url")
@@ -2871,7 +2988,20 @@ class WeChatBot(MediaCaptureMixin):
         计数**：占位归零是普通回复的语义，触发器路径不走。
         返回实际发送的段数（0 = 拆不出内容，调用方自行决定兜底）。
         """
-        parts = self._split_reply_parts(text)
+        # 角色卡 reply_single_message=True：整段发送（多行结构化文本仍是一条
+        # 微信消息），不走按换行拆段；按聊天卡覆盖优先，缺省跟随活跃卡。
+        single = bool(getattr(self, "reply_single_message", False))
+        try:
+            ov = self._chat_overrides(chat) or {}
+            if "reply_single_message" in ov:
+                single = bool(ov.get("reply_single_message"))
+        except Exception:
+            pass
+        if single:
+            whole = str(text or "").strip()
+            parts = [whole] if whole else []
+        else:
+            parts = self._split_reply_parts(text)
         for i, part in enumerate(parts):
             hold = 0.0 if i == 0 else self._segment_hold()
             self.wx.send_text(chat, part, hold_after_paste=hold)

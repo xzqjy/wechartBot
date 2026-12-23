@@ -1,0 +1,39 @@
+{
+  "name": "ticket_select_cabin",
+  "description": "用户按舱位列表序号选择舱位后调用。服务端记住所选舱位，并返回“已选”摘要；之后只需收集乘机人信息。",
+  "kind": "query",
+  "params": {
+    "cabin_number": {
+      "type": "number",
+      "description": "用户选择的舱位序号（来自最近一次舱位列表）",
+      "required": true
+    },
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/orders/select_cabin",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "cabin_number": "{{cabin_number}}",
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 30,
+    "output_cap": 3000
+  },
+  "enabled": true
+}

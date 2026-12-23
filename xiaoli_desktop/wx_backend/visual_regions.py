@@ -143,7 +143,7 @@ def _normalize_region(region: tuple) -> tuple | None:
     return vals
 
 
-_TITLE_GROUP_RE = re.compile(r"^(?P<name>.+?)\((?P<count>\d+)\)\s*$")
+_TITLE_GROUP_RE = re.compile(r"^(?P<name>.+?)\((?P<count>\d+)\)\D{0,2}$")
 
 
 def parse_title(title: str) -> tuple[str, bool, int | None]:
@@ -152,10 +152,14 @@ def parse_title(title: str) -> tuple[str, bool, int | None]:
     群聊标题形如 '闲聊"集团(5)'（括号内人数，真机标定）；私聊标题即会话名
     无括号。群聊判定依据标题而非会话名启发式——普通群名（如'联系人己'）
     不含'群/集团'字，名称启发式会漏判。
+
+    OCR 会把标题栏右侧的群图标/状态图标读成一两个尾字（真机：
+    '西安易行慧通IBE系统沟通 (47)D'），所以允许 ``(人数)`` 后跟至多两个
+    非数字噪声；否则会被误判为私聊，绕过“仅 @ 才回复”的群聊过滤。
     """
     if not title:
         return "", False, None
     m = _TITLE_GROUP_RE.match(title.strip())
     if m:
-        return m.group("name"), True, int(m.group("count"))
+        return m.group("name").strip(), True, int(m.group("count"))
     return title.strip(), False, None

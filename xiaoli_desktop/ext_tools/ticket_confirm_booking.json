@@ -1,0 +1,33 @@
+{
+  "name": "ticket_confirm_booking",
+  "description": "仅在用户明确回复确认预订后调用。服务端按当前配置（测试方或聚合接口）验价、创单并返回支付二维码（系统自动发给用户，并等待用户在打开的手机页面确认支付）。不需要传任何参数。",
+  "kind": "action",
+  "params": {
+    "chat_ref": {
+      "type": "string",
+      "description": "由系统自动填写的当前会话标识，模型不要填写",
+      "required": false
+    },
+    "chat_is_group": {
+      "type": "boolean",
+      "description": "由系统自动填写的是否群聊，模型不要填写",
+      "required": false
+    }
+  },
+  "exec": {
+    "type": "http",
+    "url": "http://127.0.0.1:8790/v1/orders/confirm",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer ${secrets.ticket_adapter_token}",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "chat_ref": "{{chat_ref}}",
+      "chat_is_group": "{{chat_is_group}}"
+    },
+    "timeout_s": 30,
+    "output_cap": 3000
+  },
+  "enabled": true
+}
